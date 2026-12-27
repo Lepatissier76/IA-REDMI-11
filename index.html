@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Jarvis</title>
+<style>
+:root{color-scheme:dark;--fond:#06141c;--oeil:#6fe3ff;--texte:#e6f6fb;--doux:#8fb3c2}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:var(--fond);color:var(--texte);font:18px system-ui,sans-serif}
+button{width:100%;height:100%;border:0;background:none;color:inherit;font:inherit;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6vh;padding:20px;text-align:center}
+.yeux{display:flex;gap:14vw}
+.yeux i{width:18vw;height:18vw;max-width:34vh;max-height:34vh;border-radius:40%;background:var(--oeil);box-shadow:0 0 40px var(--oeil);transition:.2s;animation:cligne 5s infinite}
+@keyframes cligne{0%,94%,100%{scale:1 1}97%{scale:1 .08}}
+.bouche{width:30vw;height:6px;border-radius:9px;background:var(--oeil);transition:.2s}
+.ecoute .yeux i{border-radius:50%;scale:1.15}
+.parle .bouche{animation:parle .25s infinite alternate}
+@keyframes parle{to{height:8vh;width:22vw}}
+#txt{max-width:40em;min-height:3em}
+small{color:var(--doux)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+</head>
+<body>
+<button id="cle" style="position:fixed;top:12px;right:12px;width:auto;height:auto;padding:8px 14px;border:1px solid var(--doux);border-radius:8px;z-index:1">Clé</button>
+<button id="visage">
+  <span class="yeux"><i></i><i></i></span>
+  <span class="bouche"></span>
+  <span id="txt" aria-live="polite">Touche l’écran et parle-moi.</span>
+  <small>« Quelle heure est-il ? » ou « Météo à Rouen »</small>
+</button>
+<script>
+const VILLE = "Le Havre"; // ta ville par défaut
+const visage = document.getElementById("visage");
+const txt = document.getElementById("txt");
+const Reco = window.SpeechRecognition || window.webkitSpeechRecognition;
+let occupe = false;
+
+function dire(phrase) {
+  txt.textContent = phrase;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(phrase);
+  u.lang = "fr-FR";
+  u.onstart = () => visage.classList.add("parle");
+  u.onend = u.onerror = () => visage.classList.remove("parle");
+  speechSynthesis.speak(u);
+}
+
+async function meteo(ville) {
+  const g = await (await fetch("https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name=" + encodeURIComponent(ville))).json();
+  if (!g.results) return "Je ne trouve pas la ville " + ville + ".";
+  const { latitude, longitude, name } = g.results[0];
+  const m = await (await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,wind_speed_10m&daily=temperature_2m_max,precipitation_probability_max&timezone=auto`)).json();
+  return `À ${name}, il fait ${Math.round(m.current.temperature_2m)} degrés, avec un vent de ${Math.round(m.current.wind_speed_10m)} kilomètres heure. Maximum aujourd'hui : ${Math.round(m.daily.temperature_2m_max[0])} degrés, risque de pluie ${m.daily.precipitation_probability_max[0]} pour cent.`;
+}
+
+const MODELES = ["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+const historique = [];
+
+async function demanderIA(question) {
+  const cle = localStorage.getItem("cleGemini");
+  if (!cle) return "Touche le bouton Clé, en haut à droite, pour me donner mon cerveau.";
+  const contents = [...historique, { role: "user", parts: [{ text: question }] }];
+  let statut;
+  for (const modele of MODELES) {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modele}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": cle },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: "Tu es Jarvis, un petit robot assistant. Réponds en français, en trois phrases au maximum, sans mise en forme ni émojis, car ta réponse est lue à voix haute." }] },
+        contents
+      })
+    });
+    statut = r.status;
+    if (!r.ok) continue;
+    const d = await r.json();
+    const reponse = d.candidates?.[0]?.content?.parts?.filter(p => !p.thought).map(p => p.text || "").join("").trim();
+    if (!reponse) continue;
+    historique.push(contents.at(-1), { role: "model", parts: [{ text: reponse }] });
+    historique.splice(0, historique.length - 10);
+    return reponse;
+  }
+  if (statut === 429) return "J'ai atteint la limite gratuite. Réessaie plus tard.";
+  return "Mon cerveau ne répond pas, erreur " + statut + ".";
+}
+
+document.getElementById("cle").onclick = () => {
+  const v = window.prompt("Colle ta clé API Gemini");
+  if (v && v.trim()) { localStorage.setItem("cleGemini", v.trim()); dire("Clé enregistrée."); }
+};
+
+async function repondre(question) {
+  const q = question.toLowerCase();
+  const maintenant = new Date();
+  if (q.includes("météo") || q.includes("temps fait")) {
+    const trouve = q.match(/ (?:à|a|au) ([a-zà-ÿ' -]+)$/);
+    return meteo(trouve ? trouve[1] : VILLE);
+  }
+  if (q.includes("quelle heure")) return "Il est " + maintenant.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) + ".";
+  if (q.includes("quelle date") || q.includes("quel jour sommes")) return "Nous sommes le " + maintenant.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) + ".";
+  if (q === "bonjour" || q === "salut") return "Bonjour, je suis Jarvis. Que puis-je faire pour toi ?";
+  return demanderIA(question);
+}
+
+visage.onclick = () => {
+  if (occupe) return;
+  if (!Reco) return dire("Ouvre cette page avec Google Chrome pour que je puisse t'entendre.");
+  speechSynthesis.cancel();
+  navigator.wakeLock?.request("screen").catch(() => {});
+  const reco = new Reco();
+  reco.lang = "fr-FR";
+  let entendu = false;
+  reco.onresult = async e => {
+    entendu = true;
+    const question = e.results[0][0].transcript;
+    txt.textContent = question;
+    try { dire(await repondre(question)); }
+    catch { dire("Je n'arrive pas à me connecter. Vérifie le Wi-Fi."); }
+  };
+  reco.onerror = e => {
+    entendu = true;
+    txt.textContent = e.error === "not-allowed" ? "Autorise le micro dans les réglages de Chrome." : "Je n'ai pas entendu. Touche pour réessayer.";
+  };
+  reco.onend = () => {
+    occupe = false;
+    visage.classList.remove("ecoute");
+    if (!entendu) txt.textContent = "Je n'ai rien entendu. Touche pour réessayer.";
+  };
+  occupe = true;
+  visage.classList.add("ecoute");
+  txt.textContent = "Je t’écoute…";
+  reco.start();
+};
+</script>
+</body>
+</html>
